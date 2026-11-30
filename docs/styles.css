@@ -135,3 +135,4 @@ details p { margin: 0; padding: 0 0 1.1rem; color: var(--muted); line-height: 1.
 .tester-steps li strong { color: var(--text); }
 .tester-steps li::before { content: counter(step); position: absolute; left: 0; top: .9rem; width: 2.3rem; height: 2.3rem; display: grid; place-items: center; border: 1px solid var(--gold); border-radius: 50%; color: var(--gold); font-family: var(--heading); font-size: 1.2rem; }
 @media (max-width: 760px) { .testers { grid-template-columns: 1fr; } }
+.teaser .video-note { margin-top: .6rem; color: var(--muted); font-size: .875rem; }
