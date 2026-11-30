@@ -28,6 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.tenvia.data.TenviaAi
@@ -95,11 +99,14 @@ fun ChatScreen(engine: ChatEngine, state: ChatUiState, onOpenGuide: (Guide) -> U
     }
     val aiUp: Boolean? = when (aiStatus) { TenviaAi.Status.Ready, TenviaAi.Status.Warming -> true; TenviaAi.Status.Failed -> false; else -> null }
     val warming = aiStatus == TenviaAi.Status.Warming
+    // Replies take a minute or two, so show the seconds going by.
+    var waited by remember { mutableStateOf(0) }
+    LaunchedEffect(busy) { waited = 0; while (busy) { delay(1000); waited++ } }
     LaunchedEffect(lines.size, busy) { if (lines.isNotEmpty()) listState.animateScrollToItem(lines.size - 1 + if (busy) 1 else 0) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(Modifier.fillMaxWidth().border(1.dp, Warning, Bubble).padding(10.dp)) {
-            Text("AI TEST BUILD: NOT FOR REAL EMERGENCIES", color = Warning, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().border(1.dp, Warning, Bubble).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text("AI TEST BUILD: NOT FOR REAL EMERGENCIES", color = Warning, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
             Text(
                 when {
                     heldBack && (aiUp == false || aiStatus == TenviaAi.Status.Off) -> memNote ?: ""
@@ -107,7 +114,7 @@ fun ChatScreen(engine: ChatEngine, state: ChatUiState, onOpenGuide: (Guide) -> U
                     aiUp == true -> (if (warming) "The AI is getting ready (a few minutes). You can type now; your first reply comes after it is ready. It can be wrong." else "The AI runs on this phone, no internet. Replies take about 1-2 minutes. It can be wrong.") + (memNote?.let { " $it" } ?: "")
                     else -> "The on-phone AI couldn't start. ${TenviaAi.server.lastProblem} The checked guides still work: tap Back to use them, or tap Retry."
                 },
-                style = MaterialTheme.typography.bodyMedium, color = Muted,
+                style = MaterialTheme.typography.bodySmall, color = Muted,
             )
         }
         state.notice?.let {
@@ -117,24 +124,39 @@ fun ChatScreen(engine: ChatEngine, state: ChatUiState, onOpenGuide: (Guide) -> U
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (lines.isEmpty()) item {
-                Text("Tell me what's happening, in your own words.", style = MaterialTheme.typography.bodyLarge, color = Muted)
-            }
-            items(lines) { l ->
-                Column(
-                    Modifier.fillMaxWidth()
-                        .padding(start = if (l.fromPerson) 40.dp else 0.dp, end = if (l.fromPerson) 0.dp else 40.dp)
-                        .background(if (l.fromPerson) Forest else ForestLight, Bubble)
-                        .padding(12.dp)
-                ) {
-                    Text(l.text, style = MaterialTheme.typography.bodyLarge)
-                    if (l.note.isNotEmpty()) Text(l.note, style = MaterialTheme.typography.bodyMedium, color = Muted)
+                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Tell me what's happening, in your own words.", style = MaterialTheme.typography.bodyLarge)
+                    Text("For example: \"My friend fell and hurt their leg and we're far from the road\" or \"Our car is stuck in snow\". Say where you are (country) if you're outside the US.",
+                        style = MaterialTheme.typography.bodyMedium, color = Muted)
                 }
             }
-            if (busy) item { Text("Tenvia is thinking...", style = MaterialTheme.typography.bodyMedium, color = Muted) }
+            items(lines) { l ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = if (l.fromPerson) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Column(
+                        Modifier.widthIn(max = 340.dp)
+                            .background(if (l.fromPerson) Forest else ForestLight, Bubble)
+                            .border(1.dp, if (l.fromPerson) Amber.copy(alpha = 0.5f) else ForestLight, Bubble)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(if (l.fromPerson) "You" else "Tenvia", style = MaterialTheme.typography.bodySmall,
+                            color = if (l.fromPerson) Muted else Amber, fontWeight = FontWeight.Bold)
+                        Text(l.text, style = MaterialTheme.typography.bodyLarge)
+                        if (l.note.isNotEmpty()) Text(l.note, style = MaterialTheme.typography.bodySmall, color = Muted)
+                    }
+                }
+            }
+            if (busy) item {
+                Column(Modifier.background(ForestLight, Bubble).padding(12.dp)) {
+                    Text("Tenvia is thinking" + ".".repeat(waited % 3 + 1), style = MaterialTheme.typography.bodyLarge, color = Amber)
+                    Text("${waited}s. Replies usually take 1-2 minutes.", style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }
         }
         if (state.guides.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                state.guides.take(2).forEach { g ->
+                Text("Open steps:", style = MaterialTheme.typography.bodySmall, color = Muted, modifier = Modifier.align(Alignment.CenterVertically))
+            state.guides.take(2).forEach { g ->
                     OutlinedButton(onClick = { onOpenGuide(g) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = Bubble) {
                         Text(g.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                     }

@@ -18,6 +18,8 @@ val Amber = Color(0xFFD4A14A)
 val Paper = Color(0xFFF6F2E9)
 val Muted = Color(0xFFB9C0AE)
 val Warning = Color(0xFFE8A07A)
+// Only for the call-emergency button, so it stands out from everything else.
+val Danger = Color(0xFFB3261E)
 
 private val colors = darkColorScheme(
     primary = Amber,
@@ -38,6 +40,7 @@ private val type = Typography(
     titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
     bodyLarge = TextStyle(fontSize = 20.sp, lineHeight = 28.sp),
     bodyMedium = TextStyle(fontSize = 17.sp, lineHeight = 24.sp),
+    bodySmall = TextStyle(fontSize = 15.sp, lineHeight = 20.sp),
     labelLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
 )
 
