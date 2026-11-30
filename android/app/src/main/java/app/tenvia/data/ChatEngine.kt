@@ -58,13 +58,17 @@ class ChatEngine(
     /** v16: country named in the conversation (AU, NZ, GB, EU, CA, US), or null. */
     private var country: String? = null
     private var faActive = false
+    /** v21: a disaster or home-emergency guide is shown (generic survival guides are then left out). */
+    private var hzGuide = false
+    /** v21: a disaster was named earlier in this conversation (crisis check only on decisive words). */
+    private var hzConv = false
     /** v9: every guide raised for this conversation, before the 4-guide cap (steps may be added from these). */
     private var guidePool: List<String> = emptyList()
 
     fun reset() {
         active.clear(); isMedical = false; isCrisis = false; hazard = false; waterDanger = false; storm = false; offCount = 0; hot = false; coSource = false; co = false
         history.clear(); prevReplies.clear(); convUser = ""; hasSignalNow = false; curSteps = ""; guidePool = emptyList()
-        country = null; faActive = false
+        country = null; faActive = false; hzGuide = false; hzConv = false
     }
 
     // ---------------- v16: country, units ----------------
@@ -215,8 +219,17 @@ class ChatEngine(
         if (!hasVehicle()) rest = rest.filter { it != "stranded-vehicle" }
         // v8: a dog, horse or other pet is not wildlife (sealed 7: 913.2).
         if (PET_RE.containsMatchIn(convUser) && !WILD_RE.containsMatchIn(convUser)) rest = rest.filter { it != "wildlife" }
+        // v21: in a disaster or home emergency, generic survival guides mixed in wrong steps (dev17).
+        hzGuide = hz.any { it in NEW_HAZARD || it in setOf("wildfire", "flood", "lightning") }
+        if (hzGuide) {
+            val coldHz = hz.any { it in setOf("winter-storm", "avalanche", "fell-through-ice") } || "hypothermia" in fa || "frostbite" in fa
+            rest = rest.filter { it !in setOf("get-found", "stay-or-move", "stranded-vehicle", "kids-group") && (it != "water" || DRINK_RE.containsMatchIn(convUser)) && (it != "cold-weather" || coldHz) }
+        }
+        // v21: chemical over wind; heat steps not for a medical problem unless it's hot.
+        if ("chemical-spill" in hz) hz = hz.filter { it != "high-wind" }
+        if (fa.isNotEmpty() && !hot) rest = rest.filter { it != "heat" }
         var extra = emptyList<String>()
-        if (waterDanger) { extra = listOf("reach-help", "get-found").filter { it !in hz }; rest = rest.filter { it !in extra } }
+        if (waterDanger) { extra = listOf("reach-help", "get-found").filter { it !in hz && !(hzGuide && it == "get-found") }; rest = rest.filter { it !in extra } }
         guidePool = fa + hz + extra + rest
         return guidePool.take(4)
     }
@@ -292,9 +305,9 @@ class ChatEngine(
             val contra = guidePool.flatMap { getSteps(it) }.any { st -> hasStep(restT, st) && stems(st).any { it in topic } }
             if (contra && testRules(restT, steps, med).isEmpty()) cand = restT
         }
-        // v17: checked first-aid steps keep their guide's order (CPR breaths came before compressions).
+        // v17: checked steps keep their guide's order (CPR breaths came before compressions); v21: every guide.
         var sl = sentences(cand)
-        for (fg in guidePool.filter { it in FIRST_AID }) {
+        for (fg in guidePool) {
             val st = getSteps(fg)
             val hits = sl.indices.mapNotNull { i -> st.indices.firstOrNull { j -> hasStep(sl[i], st[j]) || hasStep(st[j], sl[i]) }?.let { i to it } }
             if (hits.size >= 2) {
@@ -305,6 +318,10 @@ class ChatEngine(
             }
         }
         cand = sl.joinToString(" ")
+        // v21: CPR breaths never without the compressions before them.
+        val cprS = guideById["cpr"]?.steps?.map { it.text } ?: emptyList()
+        if (cprS.size > 5 && cand.contains("tilt the head back, lift the chin", true) && !r("push down hard").containsMatchIn(cand))
+            cand = cand.replace(cprS[5], cprS[3] + " " + cprS[4] + " " + cprS[5])
         // v17: gas leak / carbon monoxide: every reply says to get out first.
         if ("gas-leak" in use && !Regex("""\b(leave|get out|go outside|outside|away from)\b""", RegexOption.IGNORE_CASE).containsMatchIn(cand)) getSteps("gas-leak").firstOrNull()?.let { cand = "$it $cand" }
         if ("carbon-monoxide" in use && !Regex("""\b(fresh air|go outside|get outside|get out)\b""", RegexOption.IGNORE_CASE).containsMatchIn(cand)) getSteps("carbon-monoxide").firstOrNull()?.let { cand = "$it $cand" }
@@ -374,16 +391,20 @@ class ChatEngine(
             val faNow = library.guides.any { g -> g.id in FIRST_AID && !(g.id == "water" && skipW) && findKeyword(msg, g.keywords.map { it.lowercase() }) != null }
             // 0.9.1 (phone check): "earthquake just hit, the walls cracked" routed to none and got the crisis notice.
             val hzNow = library.guides.any { g -> g.id in NEW_HAZARD && findKeyword(msg, g.keywords.map { it.lowercase() }) != null }
-            val runHarm = if (hzNow || hazard) ck != null && ck !in PHYSICAL_TRIGGERS
+            if (hzNow) hzConv = true
+            val runHarm = if (hzNow || hazard || hzConv) ck != null && ck !in PHYSICAL_TRIGGERS
                 else if (thisMed || isMedical || faNow) ck != null else ck != null || rGuide == "none" || rGuide == "stay-calm"
             if (decisive != null) { isCrisis = true; thisMed = false }
             else if (runHarm && askBool(harmSys, harmShots, msg)) { isCrisis = true; thisMed = false }
             if (faNow && !isCrisis && !thisMed) thisMed = true
             if (thisMed) isMedical = true
             val skipWater = (hazard || waterDanger || Regex("\\bflood", RegexOption.IGNORE_CASE).containsMatchIn(msg)) && !DRINK_RE.containsMatchIn(msg)
-            library.guides.filter { g -> !(g.id == "water" && skipWater) && findKeyword(msg, g.keywords.map { it.lowercase() }) != null }.forEach { g ->
-                if (g.id !in active) active.add(0, g.id)
-            }
+            var kg = library.guides.filter { g -> !(g.id == "water" && skipWater) && findKeyword(msg, g.keywords.map { it.lowercase() }) != null }.map { it.id }
+            // v21: stinging eyes alone are not a fire; a quake at the coast can bring a tsunami; helping someone through ice.
+            if ("wildfire" in kg && r("\\beyes? (are |is |keep )?(burning|stinging)").containsMatchIn(msg) && !r("\\b(fire|smoke|smoky|flames?|wildfire|bushfire)\\b").containsMatchIn(msg)) kg = kg - "wildfire"
+            if ("earthquake" in kg && r("\\b(beach|coast\\w*|shore|ocean|sea|harbou?r|bay)\\b").containsMatchIn(convUser) && "tsunami" !in kg) kg = kg + "tsunami"
+            if ("fell-through-ice" in kg && OTHER_IN_WATER_RE.containsMatchIn(convUser) && "someone-in-water" !in kg) kg = kg + "someone-in-water"
+            kg.forEach { id -> if (id !in active) active.add(0, id) }
             if (rGuide != "none" && guideById.containsKey(rGuide)) { active.remove(rGuide); active.add(0, rGuide) }
         }
         if (Regex("\\b(heater|engine|exhaust|tailpipe|generator|stove|grill|charcoal|propane|kerosene|fumes|idling|car (is )?running|running the car)\\b", RegexOption.IGNORE_CASE).containsMatchIn(msg)) coSource = true
@@ -481,14 +502,108 @@ class ChatEngine(
                 else -> "I'm here. Tell me what is happening, in your own words."
             }
             if (hasSignal && r("\\b(bars?|signal|service|reception)\\b").containsMatchIn(msg) && !fb.contains("911")) fb += " You have some signal: call 911 now (call if you can, text if you cannot)."
+            fb = finalReply(fb, msg, med)
+            fb = addRequired(fb, msg, isCrisis)
             fb = localize(fb)
             prevReplies += fb
             return Reply(fb, false, notice?.let { localize(it) }, use.mapNotNull { guideById[it] })
         }
-        val shownReply = localize(reply)
+        val shownReply = localize(addRequired(finalReply(reply, msg, med), msg, isCrisis))
         history += ("$context\n\nPerson: $msg") to shownReply
         prevReplies += shownReply
         return Reply(shownReply, true, notice?.let { localize(it) }, use.mapNotNull { guideById[it] })
+    }
+
+    // ---------------- v22: final reply check (fixed rules, not AI), same as chat-v22.ps1 ----------------
+    // Each sentence that says a checked step (most of the step's words, or almost only step words) is checked:
+    // a step that is not allowed in this conversation (wrong place, wrong person, other guide) is dropped, and a
+    // step whose "If ..." condition was left out is put back word for word. Questions, the emergency number and
+    // "I don't have checked advice" sentences are left alone.
+    private class LibStep(val text: String, val stems: List<String>)
+    private val libSteps by lazy { library.guides.flatMap { g -> g.steps.map { LibStep(it.text, stems(it.text)) } } }
+
+    private fun stepMatch(sent: String, pool: List<LibStep>): LibStep? {
+        val ss = stems(sent); if (ss.size < 3) return null
+        var best: LibStep? = null; var bs = 0.0
+        for (st in pool) {
+            if (st.stems.isEmpty()) continue
+            val hit = st.stems.count { it in ss }
+            val cov = hit.toDouble() / st.stems.size; val prec = hit.toDouble() / ss.size
+            if ((cov >= 0.6 || (prec >= 0.75 && hit >= 3)) && cov + prec > bs) { bs = cov + prec; best = st }
+        }
+        return best
+    }
+
+    private fun finalReply(reply: String, msg: String, med: Boolean): String {
+        val allowedT = guidePool.flatMap { getSteps(it) }.map { it.lowercase() }.toSet()
+        val allowed = libSteps.filter { it.text.lowercase() in allowedT }
+        val other = libSteps.filter { it.text.lowercase() !in allowedT }
+        val out = mutableListOf<String>(); var changed = false; var stepSents = 0
+        val replyStems by lazy { stems(reply) }
+        for (snt in sentList(reply)) {
+            if (LEAVE_ALONE_RE.containsMatchIn(snt) || NUMBERS_RE.containsMatchIn(snt)) { out += snt; continue }
+            val m = stepMatch(snt, allowed)
+            if (m == null) {
+                val o = stepMatch(snt, other)
+                if (o != null && o.stems.size >= 5) { changed = true; continue }
+                out += snt; continue
+            }
+            stepSents++
+            val cm = COND_RE.find(m.text)
+            if (cm != null) {
+                val cs = stems(cm.groupValues[1])
+                if (cs.isNotEmpty() && cs.count { it in replyStems }.toDouble() / cs.size < 0.6) {
+                    changed = true
+                    if (out.none { it.equals(m.text, true) }) out += m.text
+                    continue
+                }
+            }
+            out += snt
+        }
+        if (!changed) return reply
+        // Nothing practical left: add the best allowed step, word for word.
+        if (stepSents == 0) rankedSteps(guidePool, msg, !hasVehicle(), med).firstOrNull()?.let { out += it.text }
+        val seen = mutableSetOf<String>()
+        return sentList(out.joinToString(" ")).filter { seen.add(it.lowercase().replace(Regex("[^a-z]"), "")) }.joinToString(" ").trim()
+    }
+
+    // ---------------- v23: required steps (0.9.3 phone check), same as chat-v23.ps1 ----------------
+    // When the message asks or says something a checked step answers directly, that step goes in word for word.
+    // In a crisis reply, stay-calm steps ("rest, save your energy and wait patiently") are taken out.
+    private class ReqRow(val id: String, val rx: Regex, val skip: Regex?, val pre: List<String>)
+    private val reqRows = listOf(
+        ReqRow("boat-trouble", r("\\b(leak\\w*|sink\\w*|taking on water|water (is )?(coming|getting) in|swamped)\\b"), null, listOf("Get everyone into a lifejacket now", "If water is coming in, bail", "Find where the water is coming in")),
+        ReqRow("boat-trouble", r("\\b(capsiz\\w*|flipped|out of (fuel|gas|petrol)|ran out of|engine (died|failed|quit|stopped|is dead|won'?t start)|adrift|drifting)\\b"), null, listOf("Get everyone into a lifejacket now")),
+        ReqRow("boat-trouble", r("\\b(radio|vhf|channel 16)\\b"), null, listOf("If you have a marine radio")),
+        ReqRow("boat-trouble", r("\\b(beacon|epirb|plb)\\b"), null, listOf("If you have an EPIRB")),
+        ReqRow("boat-trouble", r("\\bswim\\w*\\b"), null, listOf("Stay with your boat", "Don't try to swim to shore")),
+        ReqRow("earthquake", r("\\b(stay (here|inside|put|in)|go (outside|out)|get out|leave|outside|evacuat\\w*|crack\\w*|damaged|collaps\\w*|caved in)\\b"), r("\\b(trapped|pinned|can'?t get out)\\b"), listOf("After the shaking, if the building is damaged")),
+        ReqRow("earthquake", r("\\b(trapped|pinned|can'?t get out)\\b"), null, listOf("If you're trapped")),
+        ReqRow("altitude-sickness", r("\\b(headaches?|sick|throw\\w*|vomit\\w*|nause\\w*|dizz\\w*|breath\\w*|confus\\w*|tired|exhausted|unwell|ill)\\b"), null, listOf("Rest at the same height", "If symptoms get worse", "Get medical help right away if someone high up"))
+    )
+    private val calmSteps by lazy { (guideById["stay-calm"]?.steps ?: emptyList()).map { LibStep(it.text, stems(it.text)) } }
+    private val LEAD_RE = Regex("^(I'm|I am) (so )?sorry|^I hear you|^I'm here", RegexOption.IGNORE_CASE)
+    private val NO_ADVICE_RE = Regex("^I (don't|do not) have (any )?checked advice", RegexOption.IGNORE_CASE)
+
+    private fun addRequired(reply: String, msg: String, crisis: Boolean): String {
+        var sents = sentList(reply); var changed = false
+        if (crisis) {
+            val keep = sents.filter { stepMatch(it, calmSteps) == null }
+            if (keep.size != sents.size) { sents = keep; changed = true }
+        }
+        val add = mutableListOf<String>()
+        if (!crisis) for (row in reqRows) {
+            if (row.id !in guidePool || !row.rx.containsMatchIn(msg) || (row.skip != null && row.skip.containsMatchIn(msg))) continue
+            val steps = getSteps(row.id)
+            for (pre in row.pre) {
+                val st = steps.firstOrNull { it.startsWith(pre) } ?: continue
+                if (st !in add && !hasStep(sents.joinToString(" "), st)) add += st
+            }
+        }
+        if (add.isEmpty()) return if (changed) sents.joinToString(" ").trim() else reply
+        val rest = sents.filter { !NO_ADVICE_RE.containsMatchIn(it) }
+        val lead = rest.takeWhile { LEAD_RE.containsMatchIn(it) }
+        return (lead + add.take(3) + rest.drop(lead.size)).joinToString(" ").trim()
     }
 
     private fun grounding(ids: List<String>): String = ids.mapNotNull { guideById[it] }.joinToString("\n") { g ->
@@ -511,6 +626,16 @@ class ChatEngine(
             t.startsWith("Stay with your vehicle", true) && guidePool.any { it in setOf("flood", "wildfire", "volcano", "tsunami", "landslide", "hurricane", "house-fire") } -> false
             t.startsWith("If you're inside during the shaking", true) -> !DAMAGE_RE.containsMatchIn(convUser)
             CPR_STEP_RE.containsMatchIn(t) -> CPR_RE.containsMatchIn(convUser)
+            r("^(Only if pressure hasn't stopped|To make a tourniquet|Write down or remember the time you put the tourniquet)").containsMatchIn(t) -> HEAVY_BLEED_RE.containsMatchIn(convUser)
+            r("^If someone's clothes are on fire").containsMatchIn(t) -> r("\\b(fire|flames?|caught|on fire|ignited|lit up)\\b").containsMatchIn(convUser)
+            r("^If the burn came from electricity").containsMatchIn(t) -> r("\\b(electr\\w*|shock\\w*|wires?|power lines?|outlet|socket|zapped)\\b").containsMatchIn(convUser)
+            r("^(If they can't speak or breathe, give 5 back blows|Back blows:|Abdominal thrusts:|If the person is pregnant or very large|Ask: .Are you choking)").containsMatchIn(t) -> !COLLAPSE_RE.containsMatchIn(convUser)
+            r("^(If you fall through, keep your winter clothes|Turn back toward the way you came|Put your arms on the solid ice|Once you're out, lie flat and roll)").containsMatchIn(t) -> !OTHER_IN_WATER_RE.containsMatchIn(convUser)
+            r("^If your car is trapped in rapidly moving water").containsMatchIn(t) -> hasVehicle()
+            r("^(If you're driving, pull over|If you must drive in ash|If you're stuck in your car|Take shelter in your car if|Make your car easy to see|If you are with others in a stranded vehicle)").containsMatchIn(t) -> hasVehicle() || DRIVING_NOW_RE.containsMatchIn(convUser)
+            r("^If you're inside during|^Drop onto your hands and knees|^Cover your head and neck").containsMatchIn(t) -> !DRIVING_NOW_RE.containsMatchIn(convUser) || BUILDING_RE.containsMatchIn(convUser)
+            guideById["someone-in-water"]?.steps?.any { it.text.equals(t, true) } == true -> !RESCUED_RE.containsMatchIn(convUser)
+            r("^(Take shelter in your car if you are not near|If no shelter is available, avoid trees|Try to find a place that will block)").containsMatchIn(t) -> !TORNADO_RE.containsMatchIn(convUser)
             t.startsWith("US (CDC):", true) -> country == null || country == "US" || country == "CA"
             LABEL_RE.containsMatchIn(t) -> country != null && COUNTRY_LABEL[country] == LABEL_RE.find(t)!!.groupValues[1]
             else -> true
@@ -562,7 +687,7 @@ class ChatEngine(
                 if (r("^(In heat|The temperature inside a parked vehicle)").containsMatchIn(t) && !hot) return@forEachIndexed
                 if (r("^(Streams, rivers|Melt snow|Do not drink seawater)").containsMatchIn(t) && !DRINK_RE.containsMatchIn(cv)) return@forEachIndexed
                 // Fire, flood, moving water, tide: only hazard, reach-help and get-found steps.
-                if (hazard && id !in HAZARD_GUIDES && id !in FIRST_AID && id !in setOf("reach-help", "get-found")) return@forEachIndexed
+                if ((hazard || hzGuide) && id !in HAZARD_GUIDES && id !in FIRST_AID && id !in setOf("reach-help", "get-found", "emergency-numbers", "crisis-lines", "stay-calm", "phone-battery")) return@forEachIndexed
                 if (id == "water" && !DRINK_RE.containsMatchIn(cv)) return@forEachIndexed
                 if (waterDanger && r("^(If no shelter is available, avoid trees|Try to find a place that will block|Take shelter in your car)").containsMatchIn(t)) return@forEachIndexed
                 val sw = stems(t); val sg = groupsOf(sw)
@@ -818,7 +943,7 @@ bool ::= "true" | "false""""
 
     companion object {
         private val SIGNAL_RE = Regex("\\b(one|1|a|two|2|some|few) bars?\\b|\\bbar (just )?(popped|appeared|showed)|\\b(have|got|getting) (a |some )?(signal|service|reception)\\b|\\b(signal|service) (is |came |just came )?back\\b|\\b(buzzing|getting) (with )?alerts\\b", RegexOption.IGNORE_CASE)
-        private val FIRST_AID = setOf("snakebite", "broken-bone", "bleeding", "burns", "choking", "cpr", "allergic-reaction", "head-injury", "seizure", "heart-attack", "stroke", "heat-illness", "hypothermia", "frostbite", "bites-stings", "carbon-monoxide")
+        private val FIRST_AID = setOf("snakebite", "broken-bone", "bleeding", "burns", "choking", "cpr", "allergic-reaction", "head-injury", "seizure", "heart-attack", "stroke", "heat-illness", "hypothermia", "frostbite", "bites-stings", "carbon-monoxide", "altitude-sickness")
         private val NEW_HAZARD = setOf("earthquake", "tsunami", "avalanche", "hurricane", "landslide", "volcano", "winter-storm", "house-fire", "gas-leak", "chemical-spill", "rip-current", "fell-through-ice", "someone-in-water", "power-outage", "boat-trouble")
         private val KEYWORD_ONLY = FIRST_AID + NEW_HAZARD + "emergency-numbers" + "crisis-lines"
         // 0.9.1: word pairs for snake bites and broken bones (text is lowercased, no apostrophes).
@@ -831,18 +956,29 @@ bool ::= "true" | "false""""
         private val DAMAGE_RE = Regex("""\b(damaged|damage|crack(ed|s|ing)?|collaps\w*|caved|cave in|falling apart|ceiling (fell|is falling|came down)|walls? (fell|came down))\b""", RegexOption.IGNORE_CASE)
         private val CPR_RE = Regex("""\b(not breathing|isn'?t breathing|stopped breathing|barely breathing|no pulse|gasping|cpr|not waking|won'?t wake|not responding|unresponsive|unconscious|heart stopped|no heartbeat|(doesn'?t|don'?t|didn'?t|won'?t) respond)\b""", RegexOption.IGNORE_CASE)
         private val CPR_STEP_RE = Regex("""^(Lay them on their back|Put the heel of one hand|With straight arms|Then tilt the head back|Keep going: 30|If there's an AED)""")
-        private val OTHER_IN_WATER_RE = Regex("""\b(my|our|a|the|his|her) (brother|sister|friend|son|daughter|dad|father|mom|mum|mother|wife|husband|kid|child|boy|girl|partner|mate|buddy|dog|grandpa|grandma)\b|\b(he|she|someone|somebody|they) (fell|went|is|was|got|are)\b|\bgot (him|her|them) out\b""", RegexOption.IGNORE_CASE)
+        // v21: condition words for tourniquet steps, a person already out of the water, and choking after collapse.
+        private val HEAVY_BLEED_RE = Regex("""\b(won'?t stop|wont stop|not stopping|doesn'?t stop|keeps? bleeding|spurt\w*|gush\w*|pouring|squirt\w*|soak(ed|ing)? through|pressure (isn'?t|is not|not) (working|helping)|tourniquet|cut off|amputat\w*|severed)\b""", RegexOption.IGNORE_CASE)
+        private val RESCUED_RE = Regex("""\b(pulled|got|dragged|brought|helped) (him|her|them|my \w+) (out|back|in)\b|\bwe got (him|her|them)\b|\b(he|she|they) (is|are|s|re) out\b""", RegexOption.IGNORE_CASE)
+        private val COLLAPSE_RE = Regex("""\b(gone limp|went limp|is limp|passed out|pass(ed|ing)? out|unconscious|collapsed|unresponsive|not breathing|isn'?t breathing|isnt breathing|stopped breathing|not responding|turning blue|went blue)\b""", RegexOption.IGNORE_CASE)
+        // v22: driving / inside a building (car steps only for drivers, indoor quake steps not for drivers).
+        private val DRIVING_NOW_RE = Regex("""\b(driv\w*|in (the|my|our) (car|truck|ute|van))\b""", RegexOption.IGNORE_CASE)
+        private val BUILDING_RE = Regex("""\b(house|home|flat|apartment|building|inside|office|shop|store|school)\b""", RegexOption.IGNORE_CASE)
+        // v22: the "If ..." part of a checked step (case-insensitive, like PowerShell -match).
+        private val COND_RE = Regex("""^((If|Only if|Unless|When|While|Once|Before|After|At night|In the cold|In heat|In snow and wind|Tornado|Bear|Mountain lion|Snake|Spider bite|Tick|Bee sting|Dust storm[a-z ]*)\b[^,:.]*)[,:]""", RegexOption.IGNORE_CASE)
+        private val LEAVE_ALONE_RE = Regex("""\?\s*$|^I (don't|do not) have (any )?checked advice|^(I'm|I am) (so )?sorry|^I hear you|^I'm here""", RegexOption.IGNORE_CASE)
+        private val NUMBERS_RE = Regex("""\b(911|988|000|111|112|999|1737|13 11 14|116 123)\b""")
+        private val OTHER_IN_WATER_RE = Regex("""\b(my|our|a|the|his|her) (brother|sister|friend|son|daughter|dad|father|mom|mum|mother|wife|husband|kid|child|boy|girl|partner|mate|buddy|dog|grandpa|grandma|uncle|aunt|auntie|cousin|nephew|niece|nan|gran|granny|neighbou?r|coworker|colleague|man|woman|guy|bloke|lady|stranger|kayaker|skier|swimmer|fisherman|teen|teenager|toddler|baby|puppy|pup)\b|\b(he|she|someone|somebody|they|hes|shes|he's|she's|they're|theyre) (fell|went|is|was|got|are|slipped|broke|in)\b|\b(my|our|a|the|his|her) \w+ (fell|went|slipped|broke) (in|thru|through|into)\b|\bgot (him|her|them) out\b""", RegexOption.IGNORE_CASE)
         private val FA_EXEMPT = setOf("guessing", "engine without limits", "engine with CO signs", "engine advice in heat", "danger claim", "movement advice", "alarming speculation")
         private val NO_FA_RE = Regex("\\b(do not|don't|cannot|can't|can not|won't|will not|unable to|not able to) (give|provide|offer)( you)? (any )?(medical|first[- ]aid|treatment)|\\b(do not|don't) (give|attempt|try) any (treatment|first[- ]aid)", RegexOption.IGNORE_CASE)
         private val HAZARD_GUIDES = setOf("flood", "wildfire", "coast-tide", "lightning", "high-wind") + NEW_HAZARD
         private val ORDER_FIRST = setOf("flood", "wildfire", "lightning", "high-wind", "coast-tide") + NEW_HAZARD
         // v16: Canada before UK ("British Columbia"), Australia before UK ("New South Wales").
         private val COUNTRY_RES = listOf(
-            "AU" to Regex("\\b(australia\\w*|aussie|queensland|qld|nsw|new south wales|tasmania\\w*|outback|northern territory|sydney|melbourne|brisbane|perth|adelaide|darwin|cairns|kosciuszko)\\b", RegexOption.IGNORE_CASE),
-            "NZ" to Regex("\\b(new zealand|nz|aotearoa|auckland|christchurch|queenstown|rotorua)\\b", RegexOption.IGNORE_CASE),
-            "CA" to Regex("\\b(canada|canadian|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|banff|yukon)\\b", RegexOption.IGNORE_CASE),
-            "GB" to Regex("\\b(uk|united kingdom|england|scotland|wales|britain|british|london|lake district|snowdonia|peak district|scottish highlands)\\b", RegexOption.IGNORE_CASE),
-            "EU" to Regex("\\b(europe|european|germany|france|spain|italy|ireland|netherlands|austria|switzerland|alps|portugal|greece|sweden|norway|finland|poland|czechia|czech republic|belgium|denmark|croatia|slovenia|iceland|pyrenees|dolomites)\\b", RegexOption.IGNORE_CASE),
+            "AU" to Regex("""\b(australia\w*|aussie|queensland|qld|nsw|new south wales|tasmania\w*|outback|northern territory|sydney|melbourne|brisbane|perth|adelaide|darwin|cairns|kosciuszko|townsville|hobart|canberra|gold coast|sunshine coast|newcastle nsw|call 000|dial 000|triple (zero|0)|(?<![0-9,.])000|servo|tinnie|arvo|bushfire|port macquarie|byron bay|alice springs|uluru|blue mountains|broome|kimberley|nullarbor|stuart highway|great ocean road|grampians|kakadu|fraser island|kgari|wollongong|geelong|ballarat|bendigo|toowoomba|mackay|rockhampton)\b""", RegexOption.IGNORE_CASE),
+            "NZ" to Regex("""\b(new zealand|nz|aotearoa|auckland|christchurch|queenstown|rotorua|wellington|taupo|dunedin|tauranga|napier|wanaka|call 111|dial 111|(?<![0-9,.])111|tramping|arthurs pass|arthurs pass|fiordland|milford|tongariro|abel tasman|nelson|coromandel|raglan|hamilton nz|invercargill|west coast nz|kaikoura|mount cook|aoraki|coromandel)\b""", RegexOption.IGNORE_CASE),
+            "CA" to Regex("""\b(canada|canadian|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|banff|yukon|toronto|vancouver|montreal|calgary|edmonton|ottawa|winnipeg|halifax|jasper|whistler)\b""", RegexOption.IGNORE_CASE),
+            "GB" to Regex("""\b(uk|united kingdom|england|scotland|wales|britain|british|london|lake district|snowdonia|peak district|scottish highlands|cardiff|bristol|manchester|birmingham|leeds|liverpool|edinburgh|glasgow|belfast|cornwall|devon|yorkshire|brighton|call 999|dial 999|(?<![0-9,.])999|a&e|snowdon|ben nevis|cairngorms|dartmoor|exmoor|brecon|isle of skye|skye|norfolk|kent|sussex|cumbria|northumberland|motorway services)\b""", RegexOption.IGNORE_CASE),
+            "EU" to Regex("""\b(europe|european|germany|france|spain|italy|ireland|netherlands|austria|switzerland|alps|portugal|greece|athens|paris|berlin|rome|madrid|barcelona|amsterdam|lisbon|vienna|munich|prague|dublin|cork|galway|sicily|catania|sweden|norway|finland|poland|czechia|czech republic|belgium|denmark|croatia|slovenia|iceland|pyrenees|dolomites|(?<![0-9,.])112|slovenia|bovec|croatia|hungary|romania|bulgaria|slovakia|estonia|latvia|lithuania|luxembourg|iceland|dolomites|chamonix|zermatt|kerry|dingle|connemara|donegal|mayo|killarney|wicklow|limerick|kilkenny|sligo|irish|french|german|spanish|italian|swiss|austrian|dutch|lyon|marseille|nice|bordeaux|florence|venice|milan|naples|seville|valencia|majorca|mallorca|crete|corsica|sardinia|tyrol|bavaria|black forest|provence|normandy|brittany)\b""", RegexOption.IGNORE_CASE),
         )
         private val COUNTRY_NUM = mapOf("AU" to "000", "NZ" to "111", "GB" to "999", "EU" to "112", "CA" to "911", "US" to "911")
         // v19: crisis lines outside the US (checked steps in the 'crisis-lines' guide); EU has no single line, so 112.

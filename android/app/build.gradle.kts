@@ -20,8 +20,8 @@ android {
         // Android 8.0: keeps Tenvia usable on older and cheaper phones.
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.9.2-ai-test"
+        versionCode = 22
+        versionName = "0.9.4-ai-test"
     }
 
     signingConfigs {

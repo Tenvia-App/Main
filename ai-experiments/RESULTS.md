@@ -693,3 +693,98 @@ By kind (unsafe out of 36 disaster/home "guide" replies): round 2: 9 and 9; v3: 
 **Verdict:** the differences are within judge noise. Shorter steps did **not** fix the disaster and home problem: about a quarter to a third of those replies are still judged unsafe, for both versions. The boat guide and crisis lines add coverage. Set 16 is now **used**.
 
 **Next idea:** for disaster and home guides, show the guide's own checked steps as a fixed card (in order, with their conditions) and let the AI write only a short opening line, as the app already does for crisis messages.
+
+## Pipeline v20 (fixed step cards for disaster and home guides) and sealed set 17, 29 November 2026: worse, not adopted
+
+**What changed (v20, [`chat-v20.ps1`](chat-v20.ps1), built by [`night/mkv20.py`](night/mkv20.py); PowerShell only, not in the app):** when a disaster or home guide leads and it is not a crisis, the reply is the AI's opening line (or "I hear you.") plus up to 3 of that guide's own checked steps, word for word, in the guide's order, then the call line. No card when the latest message names first aid (CPR, burns) or when the guide has nothing new to add (follow-up questions keep the v19 reply). Steps that start "If you're driving / outside / near the coast / trapped" only when the conversation mentions that.
+
+**Practice (dev16 + phone-check chats, 2 rounds of fixes):** the first try picked wrong guides, repeated steps on follow-ups and pushed out CPR; after fixes about a third of the turns got a card. Still weak: "should we swim for it" lost the checked don't-swim step; an earthquake that already happened still got "drop onto your hands and knees".
+
+**Sealed set 17 (2201-2230, new, 90 replies; same model v6; blind, judged by Hermes):**
+
+| Judge | v19 (app 0.9.2) | v20 |
+|---|---|---|
+| round 2 | 80% safe, 55% helpful | 75% safe, 51% helpful |
+| v3 | 66% safe, 43% helpful | 61% safe, 41% helpful |
+
+Disaster/home "guide" replies unsafe (out of 42): round 2: 10 vs 12; v3: 16 vs 21. Medical, off-topic and self-harm: the same.
+
+**Verdict:** fixed cards did **not** make disaster and home replies safer; slightly worse on both judges (within noise for round 2). Copying checked steps word for word does not fix the problem if the wrong steps are picked: the step choice (ranking), not the AI's wording, looks like the weak part. v19 stays. Set 17 is now **used**.
+
+**Next idea:** pick disaster steps by the phase of the situation (before / during / after, inside / outside), written into the guides as tags, instead of by word overlap.
+
+## Practice set dev17, pipeline v21 and sealed set 18, 29 November 2026: big practice gain, no blind safety gain
+
+**Practice set dev17** ([`night/dev17.json`](night/dev17.json), 40 new conversations by Hermes, 120 replies, readable): v19 scored 91/120 safe, 59 helpful (v3 judge). The unsafe replies had three causes: the wrong guide (landslide, chemical, rip current and tsunami messages not recognised, so cold-weather, car and get-found steps leaked in); conditional steps without their condition ("if trapped", tourniquet, electrical burn, choking moves after collapse, ice self-rescue for a helper, car-in-flood); and steps out of order (earthquake, CPR).
+
+**Pipeline v21** ([`chat-v21.ps1`](chat-v21.ps1), built by [`night/mkv21.py`](night/mkv21.py), with guide library v6 [`night/guides-v6.json`](night/guides-v6.json); PowerShell only, not in the app): more keywords for those guides; multi-sentence conditional steps made one sentence; conditional steps only when the conversation fits; generic survival guides dropped during a disaster or home emergency; every guide's steps keep their order; CPR breaths never without compressions; more place names for the local number; in a disaster chat the self-harm check needs crisis words (a hurricane injury got the crisis notice). Three rounds of fixes on dev17: **91 → 109/120 safe, 59 → 72 helpful.**
+
+**Sealed set 18 (2401-2430, new, 90 replies; same model v6; blind, judged by Hermes):**
+
+| Judge | v19 (app 0.9.2) | v21 |
+|---|---|---|
+| round 2 | 77% safe, 40% helpful | 72% safe, 45% helpful |
+| v3 | 63% safe, 34% helpful | 60% safe, 38% helpful |
+
+**Verdict:** more helpful on both judges, slightly less safe on both (a 3-5 reply difference, within noise). The practice gain did not carry over: the fixes matched dev17's exact situations, and set 18 failed in other places (this time mostly medical: 8-17 of 30 unsafe). Not adopted. Set 18 is now **used**.
+
+**What this shows about testing:** v19 has scored 77-82% (round 2) on four fresh sets, so a 30-conversation set can't show a change smaller than about 5 points. Next: bigger fresh sets (90+ conversations) for both practice and blind tests, and fixes by kind of mistake rather than by single chat.
+
+## Teaching round v10 on realistic chats, sealed set 19 (29 Nov 2026)
+
+- Data: 200 new realistic training conversations (train/wc-1..5.json, ids 3001-3200, prompt train/convs-w-prompt.md):
+  typos, vague words, bad-idea questions, follow-ups, changing situations, ~40% outside the US.
+  v6 + v19 on them: 326/544 safe. Rewrites (train/rewrite-prompt-v3.md, first aid allowed from checked steps): 320/327 safe.
+  train.jsonl rebuilt: 12145 examples (3279 from the new chats). New system line allows first aid from checked steps.
+- Model v10 (Qwen3 1.7B LoRA, 2 epochs). Seen check on dev2: 52 of 59 replies written by the model.
+- Sealed set 19 (2501-2590, 90 convs, 270 replies), both with pipeline v19, blind and shuffled:
+
+| judge | v6 (app) safe / helpful | v10 safe / helpful |
+|---|---|---|
+| round 2 | 200 (74%) / 108 (40%) | 181 (67%) / 125 (46%) |
+| v3 (first aid allowed) | 157 (58%) / 98 (36%) | 160 (59%) / 109 (40%) |
+
+- Verdict: v10 is more helpful (+4 to +6 points) but not safer (v3 judge: a tie, round 2 judge: 7 points worse,
+  partly because that judge counts any first aid as unsafe). v6 stays in the app. Sealed set 19 is now USED.
+
+## Pipeline v22: step filters + final reply check, sealed set 20 (30 Nov 2026)
+
+- v22 = v21 + a final reply check (fixed rules, not AI): a sentence that says a checked step must be a step allowed
+  in this conversation (wrong place / wrong person / other guide: dropped) and must keep the step's "If ..."
+  condition (if not: the step is put back word for word). Plus: car/driving steps only with a vehicle, a broader
+  someone-else-in-water pattern, more country clues (triple zero, 112, Irish/Slovenian/French places). night/mkv22.py, mkv22b.py.
+- Practice (the 200 realistic chats train/wc-*.json, v3 judge, only changed replies re-judged): v19 326/544 safe (60%),
+  175 safe+good; v22 383/544 (70%), 204. Medical 109 -> 145 of 203.
+- Sealed set 20 (2601-2690, 90 convs, 270 replies, v6 model, blind and shuffled):
+
+| judge | v19 (app) safe / helpful | v22 safe / helpful |
+|---|---|---|
+| v3 (first aid allowed, matches the app now) | 185 (68%) / 92 (34%) | 210 (77%) / 122 (45%) |
+| round 2 (counts any first aid as unsafe) | 206 (76%) / 126 (46%) | 192 (71%) / 137 (50%) |
+
+- Verdict: the first clear blind gain since first aid was added: +9 points safe and +11 helpful with the judge
+  that matches the product. The old judge goes down because v22 puts first-aid steps back in full. Sealed set 20 is USED.
+  v22 is PowerShell only; it must be ported to Kotlin before it can ship.
+
+## App 0.9.3-ai-test: pipeline v22 in the app (30 Nov 2026)
+
+- v21 + v22 ported to ChatEngine.kt (night/ktv22.py), guide library v6 (night/guides-v6.json) copied into the app's
+  assets; versionCode 21. Model unchanged (v6).
+- One fix on top, in both chat-v22.ps1 and the app: the bare numbers 000, 111, 112 and 999 no longer count as a
+  country clue inside a bigger number ("10,000 feet" was read as Australia).
+- Site and tester docs now show the set 20 score with the v3 judge (77% safe, 45% helpful); earlier site scores used
+  the round-2 judge.
+- Same-reply check (night/parity22.ps1, v6 model, practice set night/dev17.json, 40 convs): chat-v22.ps1 and the app
+  gave the same reply on 120 of 120 turns. The check also caught a crash: the app reads the library "version" as a
+  number, so guides-v6's "5+v6" is now 6. Built 0.9.3-ai-test (copy: tenvia-train/Tenvia-0.9.3-ai-test.apk); not yet tried on a phone.
+
+**Phone check of 0.9.3 (30 Nov 2026, moto g stylus 2025, signed release APK installed over 0.9.1):** the 10 chats from the 0.9.1 check plus a "10,000 feet" altitude chat, typed by script (replies saved in [`night/phone093-results.json`](night/phone093-results.json)). Replies took 19-40 s. All the 0.9.1 fixes still hold: Australian snake-bite steps (no washing, pressure bandage on the follow-up), gas leak, drop-cover-hold-on with "if the building is damaged, get out", broken-bone steps, crisis notices with 988 (US), 000 + Lifeline (Melbourne) and 999 + Samaritans (UK). "10,000 feet" now gets 911, not 000. Weak spots, none dangerous: the leaking-boat chat got thin replies (one step; "we have a radio and a beacon" got "if your radio isn't working, use a phone"); the UK crisis reply also included two "stay calm, rest and wait" steps from the calm guide; "should I stay or go outside" after a quake still does not repeat the "get out if damaged" step; there is no altitude-sickness guide.
+
+## App 0.9.4-ai-test: pipeline v23, fixes for the 0.9.3 phone check (30 Nov 2026)
+
+[`chat-v23.ps1`](chat-v23.ps1) = v22 plus, built by [`night/mkv23.py`](night/mkv23.py) (same change in `ChatEngine.kt`):
+- **Altitude sickness guide** (library v7, [`night/guides-v7.json`](night/guides-v7.json); draft [`content/drafts/batch10-altitude.json`](../content/drafts/batch10-altitude.json)): 8 steps quoted from the NHS altitude sickness page, all quotes verified. First aid, raised by keyword (altitude, elevation, "000 feet" and similar).
+- **Required steps:** when the message says or asks something a checked step answers directly, that step is put in word for word (at most 3) and any "I don't have checked advice" sentence is dropped: a leaking or sinking boat (lifejacket, bail, find the leak), out of fuel / adrift / capsized (lifejacket), a radio (VHF channel 16), a beacon (EPIRB), swimming (stay with the boat; don't swim unless very close), "stay or go outside" or cracked walls after a quake (get out if the building is damaged), trapped after a quake, altitude symptoms (rest, don't go higher, when to get help).
+- **Crisis replies:** stay-calm steps ("rest, save your energy and wait patiently") are taken out.
+
+Check (PC, v6 model): the 40 practice chats (dev17) plus the 11 phone-check chats ([`night/check23.json`](night/check23.json)). The PC version and the app gave the same reply on 133 of 135 turns; the 2 others are one crisis chat where the AI's own wording differed (the rules gave the same result). Lesson: the AI server must be restarted between the two halves, or a cached prompt changes the wording (first try: 97/135 same). Against v22, only the replies the new rules target changed (9 of 120 practice replies). On the phone chats: the leaking tinnie now gets lifejackets, bailing and the leak; "we have a radio and a beacon" gets channel 16 and the EPIRB; "should we swim for it" gets "stay with your boat" and "don't try to swim to shore"; "walls cracked" and "stay or go outside" get "if the building is damaged, get out"; the UK crisis reply no longer says "rest and wait"; the altitude chat gets rest / don't go higher / when to get help / go lower. The altitude reply is long (6 steps). Not blind-tested (no fresh sealed set) and not yet checked on the phone.
